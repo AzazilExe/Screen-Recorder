@@ -77,7 +77,8 @@ class ScreenRecordService : Service(), Runnable {
 
         val mime = "video/hevc"
         val v = MediaCodec.createEncoderByType(mime)
-        val vc = v.codecInfo.getCapabilitiesForType(mime).videoCapabilities
+        val caps = v.codecInfo.getCapabilitiesForType(mime)
+        val vc = caps.videoCapabilities
         val wa = vc.widthAlignment
         val ha = vc.heightAlignment
         var w = (b.width() / wa) * wa
@@ -91,7 +92,7 @@ class ScreenRecordService : Service(), Runnable {
         }
         val fps0 = if (vc.isSizeSupported(w, h)) vc.getSupportedFrameRatesFor(w, h).clamp(hz).toInt() else hz.toInt()
         val fps = if (fps0 > 0) fps0 else 30
-        val raw = w.toLong() * h * fps / 24L
+        val raw = w.toLong() * h * fps / 64L
         val vBit = vc.bitrateRange.clamp(if (raw > 2147483647L) 2147483647 else raw.toInt())
 
         val vf = MediaFormat.createVideoFormat(mime, w, h)
@@ -99,6 +100,7 @@ class ScreenRecordService : Service(), Runnable {
         vf.setInteger("bitrate", vBit)
         vf.setInteger("frame-rate", fps)
         vf.setInteger("i-frame-interval", 5)
+        if (caps.encoderCapabilities.isBitrateModeSupported(1)) vf.setInteger("bitrate-mode", 1)
         v.configure(vf, null, null, 1)
         val surf = v.createInputSurface()
         v.start()
@@ -109,9 +111,9 @@ class ScreenRecordService : Service(), Runnable {
         buf = AudioRecord.getMinBufferSize(48000, 12, 2)
         val aac = "audio/mp4a-latm"
         val a = MediaCodec.createEncoderByType(aac)
-        val aBit = a.codecInfo.getCapabilitiesForType(aac).audioCapabilities.bitrateRange.clamp(96000)
+        val aBit = a.codecInfo.getCapabilitiesForType(aac).audioCapabilities.bitrateRange.clamp(64000)
         val af = MediaFormat.createAudioFormat(aac, 48000, 2)
-        af.setInteger("aac-profile", 2)
+        af.setInteger("aac-profile", 5)
         af.setInteger("bitrate", aBit)
         af.setInteger("max-input-size", buf * 2)
         a.configure(af, null, null, 1)
