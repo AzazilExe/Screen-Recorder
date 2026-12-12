@@ -14,7 +14,6 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaCodec
@@ -89,8 +88,8 @@ class ScreenRecordService : Service(), Runnable {
         mp = proj
 
         val cv = ContentValues()
-        cv.put(MediaStore.Video.Media.DISPLAY_NAME, "${System.currentTimeMillis()}.mp4")
-        cv.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+        cv.put(MediaStore.Video.Media.DISPLAY_NAME, "${System.currentTimeMillis()}.webm")
+        cv.put(MediaStore.Video.Media.MIME_TYPE, "video/webm")
         cv.put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/ScreenRecorder")
         cv.put(MediaStore.Video.Media.IS_PENDING, 1)
 
@@ -103,7 +102,7 @@ class ScreenRecordService : Service(), Runnable {
         }
         uri = outUri
         pfd = outPfd
-        mux = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        mux = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM)
 
         val dm = resources.displayMetrics
         val w = dm.widthPixels and 1.inv()
@@ -111,14 +110,14 @@ class ScreenRecordService : Service(), Runnable {
         val disp = (getSystemService(DISPLAY_SERVICE) as DisplayManager).getDisplay(Display.DEFAULT_DISPLAY)
         val hz = disp?.refreshRate?.toDouble() ?: 60.0
 
-        val ve = MediaCodec.createEncoderByType("video/avc")
-        val vc = ve.codecInfo.getCapabilitiesForType("video/avc").videoCapabilities
+        val ve = MediaCodec.createEncoderByType("video/av01")
+        val vc = ve.codecInfo.getCapabilitiesForType("video/av01").videoCapabilities
         val fps = (if (vc.isSizeSupported(w, h)) vc.getSupportedFrameRatesFor(w, h).clamp(hz).toInt() else hz.toInt())
             .let { if (it > 0) it else 30 }
-        val rawBit = w.toLong() * h * fps / 8L
+        val rawBit = w.toLong() * h * fps / 16L
         val vBit = vc.bitrateRange.clamp(if (rawBit > Int.MAX_VALUE) Int.MAX_VALUE else rawBit.toInt())
 
-        val vf = MediaFormat.createVideoFormat("video/avc", w, h)
+        val vf = MediaFormat.createVideoFormat("video/av01", w, h)
         vf.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         vf.setInteger(MediaFormat.KEY_BIT_RATE, vBit)
         vf.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
@@ -140,18 +139,15 @@ class ScreenRecordService : Service(), Runnable {
             null
         )
 
-        val am = getSystemService(AUDIO_SERVICE) as AudioManager
-        val sr = am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 48000
         minBuf = AudioRecord.getMinBufferSize(
-            sr,
+            48000,
             AudioFormat.CHANNEL_IN_STEREO,
             AudioFormat.ENCODING_PCM_16BIT
         )
 
-        val ae = MediaCodec.createEncoderByType("audio/mp4a-latm")
-        val aBit = ae.codecInfo.getCapabilitiesForType("audio/mp4a-latm").audioCapabilities.bitrateRange.clamp(sr * 4)
-        val af = MediaFormat.createAudioFormat("audio/mp4a-latm", sr, 2)
-        af.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+        val ae = MediaCodec.createEncoderByType("audio/opus")
+        val aBit = ae.codecInfo.getCapabilitiesForType("audio/opus").audioCapabilities.bitrateRange.clamp(128_000)
+        val af = MediaFormat.createAudioFormat("audio/opus", 48000, 2)
         af.setInteger(MediaFormat.KEY_BIT_RATE, aBit)
         af.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, minBuf * 2)
 
@@ -168,7 +164,7 @@ class ScreenRecordService : Service(), Runnable {
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sr)
+                    .setSampleRate(48000)
                     .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                     .build()
             )
