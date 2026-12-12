@@ -14,6 +14,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaCodec
@@ -29,6 +30,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.service.quicksettings.TileService
+import android.view.Display
 
 class ScreenRecordService : Service(), Runnable {
 
@@ -106,14 +108,22 @@ class ScreenRecordService : Service(), Runnable {
         val dm = resources.displayMetrics
         val w = dm.widthPixels and 1.inv()
         val h = dm.heightPixels and 1.inv()
+        val disp = (getSystemService(DISPLAY_SERVICE) as DisplayManager).getDisplay(Display.DEFAULT_DISPLAY)
+        val hz = disp?.refreshRate?.toDouble() ?: 60.0
+
+        val ve = MediaCodec.createEncoderByType("video/avc")
+        val vc = ve.codecInfo.getCapabilitiesForType("video/avc").videoCapabilities
+        val fps = (if (vc.isSizeSupported(w, h)) vc.getSupportedFrameRatesFor(w, h).clamp(hz).toInt() else hz.toInt())
+            .let { if (it > 0) it else 30 }
+        val rawBit = w.toLong() * h * fps / 8L
+        val vBit = vc.bitrateRange.clamp(if (rawBit > Int.MAX_VALUE) Int.MAX_VALUE else rawBit.toInt())
 
         val vf = MediaFormat.createVideoFormat("video/avc", w, h)
         vf.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-        vf.setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000)
-        vf.setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+        vf.setInteger(MediaFormat.KEY_BIT_RATE, vBit)
+        vf.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
         vf.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
 
-        val ve = MediaCodec.createEncoderByType("video/avc")
         ve.configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         val surface = ve.createInputSurface()
         ve.start()
@@ -130,17 +140,21 @@ class ScreenRecordService : Service(), Runnable {
             null
         )
 
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        val sr = am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 48000
         minBuf = AudioRecord.getMinBufferSize(
-            44100,
+            sr,
             AudioFormat.CHANNEL_IN_STEREO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        val af = MediaFormat.createAudioFormat("audio/mp4a-latm", 44100, 2)
-        af.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-        af.setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
-        af.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, minBuf * 2)
 
         val ae = MediaCodec.createEncoderByType("audio/mp4a-latm")
+        val aBit = ae.codecInfo.getCapabilitiesForType("audio/mp4a-latm").audioCapabilities.bitrateRange.clamp(sr * 4)
+        val af = MediaFormat.createAudioFormat("audio/mp4a-latm", sr, 2)
+        af.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+        af.setInteger(MediaFormat.KEY_BIT_RATE, aBit)
+        af.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, minBuf * 2)
+
         ae.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         ae.start()
         aEnc = ae
@@ -154,7 +168,7 @@ class ScreenRecordService : Service(), Runnable {
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(44100)
+                    .setSampleRate(sr)
                     .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                     .build()
             )
