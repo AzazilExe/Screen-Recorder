@@ -1,9 +1,7 @@
 package com.screenrecorder
 
-import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 
@@ -11,41 +9,33 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (ScreenRecordService.isRecording) {
+        if (ScreenRecordService.on) {
             stopService(Intent(this, ScreenRecordService::class.java))
             finish()
-        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+        } else if (checkSelfPermission("android.permission.RECORD_AUDIO") != 0) {
+            requestPermissions(arrayOf("android.permission.RECORD_AUDIO"), 2)
         } else {
-            askCapture()
+            ask()
         }
     }
 
-    private fun askCapture() {
-        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+    private fun ask() {
         @Suppress("DEPRECATION")
-        startActivityForResult(mgr.createScreenCaptureIntent(), 1)
+        startActivityForResult(
+            (getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).createScreenCaptureIntent(),
+            1
+        )
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        if (requestCode == 2 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            askCapture()
-        } else {
-            finish()
-        }
+    override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
+        if (c == 2 && r.size > 0 && r[0] == 0) ask() else finish()
     }
 
     @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == 1 && resultCode == RESULT_OK && data != null) {
+    override fun onActivityResult(c: Int, r: Int, d: Intent?) {
+        if (c == 1 && r == RESULT_OK && d != null) {
             startForegroundService(
-                Intent(this, ScreenRecordService::class.java)
-                    .putExtra("c", resultCode)
-                    .putExtra("d", data)
+                Intent(this, ScreenRecordService::class.java).putExtra("c", r).putExtra("d", d)
             )
         }
         finish()
