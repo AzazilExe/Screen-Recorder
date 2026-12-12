@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PureScreenRecorder"
+rootProject.name = "ScreenRecorder"
 include(":app")

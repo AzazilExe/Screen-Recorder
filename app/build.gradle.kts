@@ -4,20 +4,47 @@ plugins {
 }
 
 android {
-    namespace = "com.purescreen.recorder"
+    namespace = "com.screenrecorder"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.purescreen.recorder"
+        applicationId = "com.screenrecorder"
         minSdk = 29
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
     }
 
+    buildFeatures {
+        buildConfig = false
+        resValues = false
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/**",
+                "kotlin/**",
+                "DebugProbesKt.bin",
+                "**/*.kotlin_builtins",
+                "**/*.properties"
+            )
         }
     }
 
@@ -32,5 +59,5 @@ android {
 }
 
 dependencies {
-    // Pure Kotlin + Android SDK only (tanpa library pihak ketiga)
+    // Pure Kotlin + Android SDK only
 }

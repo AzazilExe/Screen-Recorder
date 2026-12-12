@@ -1,4 +1,4 @@
-name: Auto Build Android APK
+name: Auto Build Screen Recorder APK
 
 on:
   push:
@@ -24,11 +24,69 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build Minified Release APK
+        run: gradle assembleRelease --no-daemon
+
+      - name: Strip APK to minimal entries, align, sign (v2/v3 only) & check classes.dex size
+        run: |
+          set -e
+          RAW_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          WORK_APK="app/build/outputs/apk/release/stripped.apk"
+          ALIGNED_APK="app/build/outputs/apk/release/aligned.apk"
+          FINAL_APK="app/build/outputs/apk/release/ScreenRecorder.apk"
+
+          cp "$RAW_APK" "$WORK_APK"
+
+          # Hapus semua file selain AndroidManifest.xml, classes.dex, resources.arsc, dan icon xml
+          ENTRIES_TO_DELETE=$(unzip -Z1 "$WORK_APK" | grep -Ev '^(AndroidManifest\.xml|classes\.dex|resources\.arsc|res/.+\.xml)$' || true)
+          if [ -n "$ENTRIES_TO_DELETE" ]; then
+            echo "$ENTRIES_TO_DELETE" | xargs -r zip -d "$WORK_APK"
+          fi
+
+          # Cari build-tools terbaru di Android SDK
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
+
+          # Zipalign (-p 4 untuk alignment resources.arsc)
+          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$WORK_APK" "$ALIGNED_APK"
+
+          # Buat debug keystore jika belum ada
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          # Sign menggunakan v2/v3 saja (tanpa v1 agar tidak menambah file META-INF ke dalam ZIP APK)
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks "$HOME/.android/debug.keystore" \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --v1-signing-enabled false \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$FINAL_APK" \
+            "$ALIGNED_APK"
+
+          echo "=== Isi Final APK ==="
+          unzip -l "$FINAL_APK"
+
+          DEX_SIZE=$(unzip -p "$FINAL_APK" classes.dex | wc -c)
+          APK_SIZE=$(stat -c%s "$FINAL_APK")
+          echo "Ukuran classes.dex: ${DEX_SIZE} bytes"
+          echo "Ukuran total APK  : ${APK_SIZE} bytes"
+
+          if [ "$DEX_SIZE" -gt 10240 ]; then
+            echo "::warning::Ukuran classes.dex (${DEX_SIZE} bytes) melebihi batas 10 KB (10240 bytes). Upload tetap dilanjutkan."
+          else
+            echo "OK: Ukuran classes.dex (${DEX_SIZE} bytes) <= 10 KB."
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pure-screen-recorder-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ScreenRecorder-APK
+          path: app/build/outputs/apk/release/ScreenRecorder.apk
