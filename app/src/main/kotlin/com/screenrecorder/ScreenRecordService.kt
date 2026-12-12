@@ -59,37 +59,46 @@ class ScreenRecordService : Service(), Runnable {
         mp = proj
 
         val cv = ContentValues()
-        cv.put("_display_name", System.currentTimeMillis().toString() + ".webm")
-        cv.put("mime_type", "video/webm")
+        cv.put("_display_name", System.currentTimeMillis().toString() + ".mp4")
+        cv.put("mime_type", "video/mp4")
         cv.put("relative_path", "Movies/ScreenRecorder")
         cv.put("is_pending", 1)
 
         val u = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)
-        val p = if (u != null) contentResolver.openFileDescriptor(u, "w") else null
+        val p = if (u != null) contentResolver.openFileDescriptor(u, "rw") else null
         val fd = p?.fileDescriptor
         if (fd == null) { stopSelf(); return 2 }
         uri = u; pfd = p
-        mx = MediaMuxer(fd, 1)
+        mx = MediaMuxer(fd, 0)
 
         val b = (getSystemService(WINDOW_SERVICE) as WindowManager).maximumWindowMetrics.bounds
-        val w = b.width() and -2
-        val h = b.height() and -2
         val disp = (getSystemService(DISPLAY_SERVICE) as DisplayManager).getDisplay(0)
         val hz = if (disp != null) disp.refreshRate.toDouble() else 60.0
 
-        val av1 = "video/av01"
-        val v = MediaCodec.createEncoderByType(av1)
-        val vc = v.codecInfo.getCapabilitiesForType(av1).videoCapabilities
+        val mime = "video/hevc"
+        val v = MediaCodec.createEncoderByType(mime)
+        val vc = v.codecInfo.getCapabilitiesForType(mime).videoCapabilities
+        val wa = vc.widthAlignment
+        val ha = vc.heightAlignment
+        var w = (b.width() / wa) * wa
+        var h = (b.height() / ha) * ha
+        if (!vc.isSizeSupported(w, h)) {
+            val s = Math.min(vc.supportedWidths.upper.toDouble() / w, vc.supportedHeights.upper.toDouble() / h)
+            if (s < 1.0) {
+                w = ((w * s).toInt() / wa) * wa
+                h = ((h * s).toInt() / ha) * ha
+            }
+        }
         val fps0 = if (vc.isSizeSupported(w, h)) vc.getSupportedFrameRatesFor(w, h).clamp(hz).toInt() else hz.toInt()
         val fps = if (fps0 > 0) fps0 else 30
-        val raw = w.toLong() * h * fps / 16L
+        val raw = w.toLong() * h * fps / 24L
         val vBit = vc.bitrateRange.clamp(if (raw > 2147483647L) 2147483647 else raw.toInt())
 
-        val vf = MediaFormat.createVideoFormat(av1, w, h)
+        val vf = MediaFormat.createVideoFormat(mime, w, h)
         vf.setInteger("color-format", 2130708361)
         vf.setInteger("bitrate", vBit)
         vf.setInteger("frame-rate", fps)
-        vf.setInteger("i-frame-interval", 1)
+        vf.setInteger("i-frame-interval", 5)
         v.configure(vf, null, null, 1)
         val surf = v.createInputSurface()
         v.start()
@@ -98,10 +107,11 @@ class ScreenRecordService : Service(), Runnable {
         vd = proj.createVirtualDisplay("s", w, h, resources.displayMetrics.densityDpi, 16, surf, null, null)
 
         buf = AudioRecord.getMinBufferSize(48000, 12, 2)
-        val opus = "audio/opus"
-        val a = MediaCodec.createEncoderByType(opus)
-        val aBit = a.codecInfo.getCapabilitiesForType(opus).audioCapabilities.bitrateRange.clamp(128000)
-        val af = MediaFormat.createAudioFormat(opus, 48000, 2)
+        val aac = "audio/mp4a-latm"
+        val a = MediaCodec.createEncoderByType(aac)
+        val aBit = a.codecInfo.getCapabilitiesForType(aac).audioCapabilities.bitrateRange.clamp(96000)
+        val af = MediaFormat.createAudioFormat(aac, 48000, 2)
+        af.setInteger("aac-profile", 2)
         af.setInteger("bitrate", aBit)
         af.setInteger("max-input-size", buf * 2)
         a.configure(af, null, null, 1)
@@ -118,6 +128,7 @@ class ScreenRecordService : Service(), Runnable {
             .setBufferSizeInBytes(buf * 2)
             .setAudioPlaybackCaptureConfig(cap)
             .build()
+        if (r.state != 1) { stopSelf(); return 2 }
         r.startRecording()
         ar = r
 
