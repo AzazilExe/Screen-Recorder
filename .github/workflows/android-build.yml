@@ -43,13 +43,10 @@ jobs:
             echo "$ENTRIES_TO_DELETE" | xargs -r zip -d "$WORK_APK"
           fi
 
-          # Cari build-tools terbaru di Android SDK
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
 
-          # Zipalign (-p 4 untuk alignment resources.arsc)
           "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$WORK_APK" "$ALIGNED_APK"
 
-          # Buat debug keystore jika belum ada
           mkdir -p "$HOME/.android"
           if [ ! -f "$HOME/.android/debug.keystore" ]; then
             keytool -genkeypair -v \

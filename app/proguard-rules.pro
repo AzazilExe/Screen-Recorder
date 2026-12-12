@@ -2,6 +2,7 @@
 -repackageclasses ''
 -optimizationpasses 5
 -renamesourcefileattribute ''
+-dontwarn kotlin.**
 
 -assumenosideeffects class kotlin.jvm.internal.Intrinsics {
     public static void checkNotNull(...);

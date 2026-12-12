@@ -1,5 +1,6 @@
 package com.screenrecorder
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,7 +12,14 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.MediaRecorder
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -22,18 +30,24 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.service.quicksettings.TileService
 
-class ScreenRecordService : Service() {
+class ScreenRecordService : Service(), Runnable {
 
     private var mp: MediaProjection? = null
-    private var mr: MediaRecorder? = null
     private var vd: VirtualDisplay? = null
+    private var vEnc: MediaCodec? = null
+    private var aEnc: MediaCodec? = null
+    private var ar: AudioRecord? = null
+    private var mux: MediaMuxer? = null
     private var pfd: ParcelFileDescriptor? = null
     private var uri: Uri? = null
+    private var worker: Thread? = null
+    private var minBuf = 0
 
     private val cb = object : MediaProjection.Callback() {
         override fun onStop() = stopSelf()
     }
 
+    @SuppressLint("MissingPermission")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null || isRecording) return START_NOT_STICKY
 
@@ -44,7 +58,6 @@ class ScreenRecordService : Service() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra("d")
         }
-
         if (code != Activity.RESULT_OK || data == null) {
             stopSelf()
             return START_NOT_STICKY
@@ -64,16 +77,20 @@ class ScreenRecordService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         )
 
-        val dm = resources.displayMetrics
-        val w = dm.widthPixels and 1.inv()
-        val h = dm.heightPixels and 1.inv()
-
-        val cv = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "${System.currentTimeMillis()}.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/ScreenRecorder")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
+        val proj = (getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager)
+            .getMediaProjection(code, data)
+        if (proj == null) {
+            stopSelf()
+            return START_NOT_STICKY
         }
+        proj.registerCallback(cb, null)
+        mp = proj
+
+        val cv = ContentValues()
+        cv.put(MediaStore.Video.Media.DISPLAY_NAME, "${System.currentTimeMillis()}.mp4")
+        cv.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+        cv.put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/ScreenRecorder")
+        cv.put(MediaStore.Video.Media.IS_PENDING, 1)
 
         val outUri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)
         val outPfd = outUri?.let { contentResolver.openFileDescriptor(it, "w") }
@@ -84,27 +101,23 @@ class ScreenRecordService : Service() {
         }
         uri = outUri
         pfd = outPfd
+        mux = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
-        val rec = (if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()).apply {
-            setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            setVideoSize(w, h)
-            setVideoFrameRate(30)
-            setVideoEncodingBitRate(8_000_000)
-            setOutputFile(fd)
-            prepare()
-        }
-        mr = rec
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels and 1.inv()
+        val h = dm.heightPixels and 1.inv()
 
-        val proj = (getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager)
-            .getMediaProjection(code, data)
-        if (proj == null) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        proj.registerCallback(cb, null)
-        mp = proj
+        val vf = MediaFormat.createVideoFormat("video/avc", w, h)
+        vf.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+        vf.setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000)
+        vf.setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+        vf.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+
+        val ve = MediaCodec.createEncoderByType("video/avc")
+        ve.configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val surface = ve.createInputSurface()
+        ve.start()
+        vEnc = ve
 
         vd = proj.createVirtualDisplay(
             "sr",
@@ -112,30 +125,133 @@ class ScreenRecordService : Service() {
             h,
             dm.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            rec.surface,
+            surface,
             null,
             null
         )
 
-        rec.start()
+        minBuf = AudioRecord.getMinBufferSize(
+            44100,
+            AudioFormat.CHANNEL_IN_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val af = MediaFormat.createAudioFormat("audio/mp4a-latm", 44100, 2)
+        af.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+        af.setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+        af.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, minBuf * 2)
+
+        val ae = MediaCodec.createEncoderByType("audio/mp4a-latm")
+        ae.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        ae.start()
+        aEnc = ae
+
+        val cap = AudioPlaybackCaptureConfiguration.Builder(proj)
+            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .build()
+        val rec = AudioRecord.Builder()
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(44100)
+                    .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                    .build()
+            )
+            .setBufferSizeInBytes(minBuf * 2)
+            .setAudioPlaybackCaptureConfig(cap)
+            .build()
+        rec.startRecording()
+        ar = rec
+
         isRecording = true
         TileService.requestListeningState(this, ComponentName(this, ScreenRecordTileService::class.java))
+        worker = Thread(this).also { it.start() }
         return START_NOT_STICKY
+    }
+
+    override fun run() {
+        val ve = vEnc ?: return
+        val ae = aEnc ?: return
+        val rec = ar ?: return
+        val m = mux ?: return
+        val info = MediaCodec.BufferInfo()
+        val pcm = ByteArray(minBuf)
+        var vt = -1
+        var at = -1
+        var started = false
+        var aPts = 0L
+
+        while (isRecording) {
+            val read = rec.read(pcm, 0, pcm.size, AudioRecord.READ_NON_BLOCKING)
+            if (read > 0) {
+                val i = ae.dequeueInputBuffer(0)
+                if (i >= 0) {
+                    val b = ae.getInputBuffer(i)
+                    if (b != null) {
+                        b.clear()
+                        val n = if (read < b.remaining()) read else b.remaining()
+                        b.put(pcm, 0, n)
+                        val t = System.nanoTime() / 1000L
+                        aPts = if (t > aPts) t else aPts + 1
+                        ae.queueInputBuffer(i, 0, n, aPts, 0)
+                    }
+                }
+            }
+
+            val vo = ve.dequeueOutputBuffer(info, 5000)
+            if (vo == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                vt = m.addTrack(ve.outputFormat)
+                if (vt >= 0 && at >= 0 && !started) { m.start(); started = true }
+            } else if (vo >= 0) {
+                val b = ve.getOutputBuffer(vo)
+                if (started && b != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    b.position(info.offset)
+                    b.limit(info.offset + info.size)
+                    m.writeSampleData(vt, b, info)
+                }
+                ve.releaseOutputBuffer(vo, false)
+            }
+
+            val ao = ae.dequeueOutputBuffer(info, 0)
+            if (ao == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                at = m.addTrack(ae.outputFormat)
+                if (vt >= 0 && at >= 0 && !started) { m.start(); started = true }
+            } else if (ao >= 0) {
+                val b = ae.getOutputBuffer(ao)
+                if (started && b != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    b.position(info.offset)
+                    b.limit(info.offset + info.size)
+                    m.writeSampleData(at, b, info)
+                }
+                ae.releaseOutputBuffer(ao, false)
+            }
+        }
+
+        try { rec.stop() } catch (_: Throwable) {}
+        rec.release(); ar = null
+        vd?.release(); vd = null
+        try { ve.stop() } catch (_: Throwable) {}
+        ve.release(); vEnc = null
+        try { ae.stop() } catch (_: Throwable) {}
+        ae.release(); aEnc = null
+        if (started) try { m.stop() } catch (_: Throwable) {}
+        m.release(); mux = null
+        mp?.unregisterCallback(cb); mp?.stop(); mp = null
+        pfd?.close(); pfd = null
+        uri?.let {
+            val done = ContentValues()
+            done.put(MediaStore.Video.Media.IS_PENDING, 0)
+            contentResolver.update(it, done, null, null)
+        }
+        uri = null
     }
 
     override fun onDestroy() {
         super.onDestroy()
         isRecording = false
-        try { mr?.stop() } catch (_: RuntimeException) {}
-        mr?.release(); mr = null
-        vd?.release(); vd = null
-        mp?.unregisterCallback(cb); mp?.stop(); mp = null
-        pfd?.close(); pfd = null
-        uri?.let {
-            val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-            contentResolver.update(it, done, null, null)
-        }
-        uri = null
+        try { worker?.join(2000) } catch (_: Throwable) {}
+        worker = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         TileService.requestListeningState(this, ComponentName(this, ScreenRecordTileService::class.java))
     }
