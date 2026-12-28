@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Intent
-import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -23,7 +22,6 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.service.quicksettings.TileService
-import android.view.WindowManager
 
 class ScreenRecordService : Service(), Runnable {
 
@@ -71,58 +69,27 @@ class ScreenRecordService : Service(), Runnable {
         uri = u; pfd = p
         mx = MediaMuxer(fd, 0)
 
-        val b = (getSystemService(WINDOW_SERVICE) as WindowManager).maximumWindowMetrics.bounds
-        val disp = (getSystemService(DISPLAY_SERVICE) as DisplayManager).getDisplay(0)
-        val hz = if (disp != null) disp.refreshRate.toDouble() else 60.0
-
-        val mime = "video/hevc"
-        val v = MediaCodec.createEncoderByType(mime)
-        val caps = v.codecInfo.getCapabilitiesForType(mime)
-        val vc = caps.videoCapabilities
-        val wa = vc.widthAlignment
-        val ha = vc.heightAlignment
-        var w = (b.width() / wa) * wa
-        var h = (b.height() / ha) * ha
-        if (!vc.isSizeSupported(w, h)) {
-            val s = Math.min(vc.supportedWidths.upper.toDouble() / w, vc.supportedHeights.upper.toDouble() / h)
-            if (s < 1.0) {
-                w = ((w * s).toInt() / wa) * wa
-                h = ((h * s).toInt() / ha) * ha
-            }
-        }
-        val fps0 = if (vc.isSizeSupported(w, h)) vc.getSupportedFrameRatesFor(w, h).clamp(hz).toInt() else hz.toInt()
-        val fps = if (fps0 > 0) fps0 else 30
-        val raw = w.toLong() * h * fps / 64L
-        val vBit = vc.bitrateRange.clamp(if (raw > 2147483647L) 2147483647 else raw.toInt())
-
-        val vf = MediaFormat.createVideoFormat(mime, w, h)
+        val v = MediaCodec.createEncoderByType("video/hevc")
+        val vf = MediaFormat.createVideoFormat("video/hevc", 1220, 2712)
         vf.setInteger("color-format", 2130708361)
-        vf.setInteger("bitrate", vBit)
-        vf.setInteger("frame-rate", fps)
+        vf.setInteger("bitrate", 12000000)
+        vf.setInteger("frame-rate", 60)
         vf.setInteger("i-frame-interval", 5)
-        if (caps.encoderCapabilities.isBitrateModeSupported(1)) vf.setInteger("bitrate-mode", 1)
+        vf.setInteger("bitrate-mode", 1)
         v.configure(vf, null, null, 1)
         val surf = v.createInputSurface()
         v.start()
         ve = v
 
-        vd = proj.createVirtualDisplay("s", w, h, resources.displayMetrics.densityDpi, 16, surf, null, null)
+        vd = proj.createVirtualDisplay("s", 1220, 2712, resources.displayMetrics.densityDpi, 16, surf, null, null)
 
-        // Coba xHE-AAC (profile 42), otomatis fallback ke HE-AAC (profile 5) jika perangkat belum mendukung
         buf = AudioRecord.getMinBufferSize(48000, 12, 2)
-        val aac = "audio/mp4a-latm"
-        val a = MediaCodec.createEncoderByType(aac)
-        val aBit = a.codecInfo.getCapabilitiesForType(aac).audioCapabilities.bitrateRange.clamp(48000)
-        val af = MediaFormat.createAudioFormat(aac, 48000, 2)
-        af.setInteger("bitrate", aBit)
+        val a = MediaCodec.createEncoderByType("audio/mp4a-latm")
+        val af = MediaFormat.createAudioFormat("audio/mp4a-latm", 48000, 2)
+        af.setInteger("bitrate", 32000)
         af.setInteger("max-input-size", buf * 2)
-        af.setInteger("aac-profile", 42)
-        try {
-            a.configure(af, null, null, 1)
-        } catch (_: Throwable) {
-            af.setInteger("aac-profile", 5)
-            a.configure(af, null, null, 1)
-        }
+        af.setInteger("aac-profile", 29)
+        a.configure(af, null, null, 1)
         a.start()
         ae = a
 
@@ -201,17 +168,9 @@ class ScreenRecordService : Service(), Runnable {
         try { v.signalEndOfInputStream() } catch (_: Throwable) {}
         if (st) {
             for (k in 0..10) {
-                val o = v.dequeueOutputBuffer(info, 20000)
-                if (o >= 0) {
-                    val b = v.getOutputBuffer(o)
-                    if (b != null && info.size > 0 && (info.flags and 2) == 0) {
-                        b.position(info.offset)
-                        b.limit(info.offset + info.size)
-                        m.writeSampleData(vt, b, info)
-                    }
-                    v.releaseOutputBuffer(o, false)
-                    if ((info.flags and 4) != 0) break
-                } else break
+                info.flags = -1
+                drain(v, m, info, vt, true, 20000)
+                if (info.flags < 0 || (info.flags and 4) != 0) break
             }
         }
         vd?.release(); vd = null
