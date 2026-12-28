@@ -108,14 +108,21 @@ class ScreenRecordService : Service(), Runnable {
 
         vd = proj.createVirtualDisplay("s", w, h, resources.displayMetrics.densityDpi, 16, surf, null, null)
 
-        // AMR-NB: 8000 Hz, mono (CHANNEL_IN_MONO = 16), 12.2 kbps
-        buf = AudioRecord.getMinBufferSize(8000, 16, 2)
-        val amr = "audio/3gpp"
-        val a = MediaCodec.createEncoderByType(amr)
-        val af = MediaFormat.createAudioFormat(amr, 8000, 1)
-        af.setInteger("bitrate", 12200)
+        // Coba xHE-AAC (profile 42), otomatis fallback ke HE-AAC (profile 5) jika perangkat belum mendukung
+        buf = AudioRecord.getMinBufferSize(48000, 12, 2)
+        val aac = "audio/mp4a-latm"
+        val a = MediaCodec.createEncoderByType(aac)
+        val aBit = a.codecInfo.getCapabilitiesForType(aac).audioCapabilities.bitrateRange.clamp(48000)
+        val af = MediaFormat.createAudioFormat(aac, 48000, 2)
+        af.setInteger("bitrate", aBit)
         af.setInteger("max-input-size", buf * 2)
-        a.configure(af, null, null, 1)
+        af.setInteger("aac-profile", 42)
+        try {
+            a.configure(af, null, null, 1)
+        } catch (_: Throwable) {
+            af.setInteger("aac-profile", 5)
+            a.configure(af, null, null, 1)
+        }
         a.start()
         ae = a
 
@@ -125,7 +132,7 @@ class ScreenRecordService : Service(), Runnable {
             .addMatchingUsage(0)
             .build()
         val r = AudioRecord.Builder()
-            .setAudioFormat(AudioFormat.Builder().setEncoding(2).setSampleRate(8000).setChannelMask(16).build())
+            .setAudioFormat(AudioFormat.Builder().setEncoding(2).setSampleRate(48000).setChannelMask(12).build())
             .setBufferSizeInBytes(buf * 2)
             .setAudioPlaybackCaptureConfig(cap)
             .build()
