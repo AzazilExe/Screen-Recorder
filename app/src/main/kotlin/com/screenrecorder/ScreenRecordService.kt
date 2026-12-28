@@ -24,6 +24,8 @@ import android.provider.MediaStore
 import android.service.quicksettings.TileService
 import android.view.WindowManager
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 
 class ScreenRecordService : Service(), Runnable {
 
@@ -32,7 +34,8 @@ class ScreenRecordService : Service(), Runnable {
     private var ve: MediaCodec? = null
     private var ae: MediaCodec? = null
     private var ar: AudioRecord? = null
-    private var out: FileOutputStream? = null
+    private var os: FileOutputStream? = null
+    private var ch: FileChannel? = null
     private var pfd: ParcelFileDescriptor? = null
     private var uri: Uri? = null
     private var th: Thread? = null
@@ -40,6 +43,8 @@ class ScreenRecordService : Service(), Runnable {
     private var vidW = 0
     private var vidH = 0
     private var clMs = -1L
+    private var clDataPos = -1L
+    private var maxMs = 0L
 
     private val cb = object : MediaProjection.Callback() {
         override fun onStop() = stopSelf()
@@ -109,7 +114,9 @@ class ScreenRecordService : Service(), Runnable {
         v.start()
         ve = v
 
-        out = FileOutputStream(fd)
+        val fos = FileOutputStream(fd)
+        os = fos
+        ch = fos.channel
 
         vd = proj.createVirtualDisplay("s", w, h, resources.displayMetrics.densityDpi, 16, surf, null, null)
 
@@ -140,6 +147,8 @@ class ScreenRecordService : Service(), Runnable {
 
         on = true
         clMs = -1L
+        clDataPos = -1L
+        maxMs = 0L
         TileService.requestListeningState(this, ComponentName(this, ScreenRecordTileService::class.java))
         val t = Thread(this)
         th = t
@@ -199,7 +208,7 @@ class ScreenRecordService : Service(), Runnable {
         if (sps.size > 0 && sps[0].size >= 15) {
             System.arraycopy(sps[0], 3, o, 1, 12)
         }
-        o[21] = 3 // lengthSizeMinusOne = 3 -> 4-byte NAL length prefix
+        o[21] = 3
         o[22] = arr.size.toByte()
         var p = 23
         for (g in arr) {
@@ -237,82 +246,92 @@ class ScreenRecordService : Service(), Runnable {
         return o
     }
 
-    private fun writeVint(os: FileOutputStream, n: Int) {
+    private fun writeVint(fos: FileOutputStream, n: Int) {
         var vl = 1
         while (vl < 8 && n.toLong() >= (1L shl (7 * vl)) - 1L) vl++
-        os.write((1 shl (8 - vl)) or (n ushr (8 * (vl - 1))))
-        for (k in vl - 2 downTo 0) os.write(n ushr (8 * k))
+        fos.write((1 shl (8 - vl)) or (n ushr (8 * (vl - 1))))
+        for (k in vl - 2 downTo 0) fos.write(n ushr (8 * k))
     }
 
-    private fun writeElem(os: FileOutputStream, tag: Int, data: ByteArray) {
-        if ((tag ushr 24) != 0) os.write(tag ushr 24)
-        if ((tag ushr 16) != 0) os.write(tag ushr 16)
-        if ((tag ushr 8) != 0) os.write(tag ushr 8)
-        os.write(tag)
-        writeVint(os, data.size)
-        os.write(data)
+    private fun writeElem(fos: FileOutputStream, tag: Int, data: ByteArray) {
+        if ((tag ushr 24) != 0) fos.write(tag ushr 24)
+        if ((tag ushr 16) != 0) fos.write(tag ushr 16)
+        if ((tag ushr 8) != 0) fos.write(tag ushr 8)
+        fos.write(tag)
+        writeVint(fos, data.size)
+        fos.write(data)
     }
 
-    private fun writeHeader(os: FileOutputStream, hvcc: ByteArray) {
-        os.write(PFX)
-        // Video TrackEntry (Track 1: V_MPEGH/ISO/HEVC)
+    private fun patchSize(c: FileChannel, dataPos: Long) {
+        val end = c.position()
+        val sz = end - dataPos
+        val b = ByteArray(8)
+        b[0] = (0x01 or ((sz ushr 56).toInt() and 0x7F)).toByte()
+        for (k in 1..7) b[k] = ((sz ushr (8 * (7 - k))).toInt() and 0xFF).toByte()
+        c.position(dataPos - 8)
+        c.write(ByteBuffer.wrap(b))
+        c.position(end)
+    }
+
+    private fun writeHeader(fos: FileOutputStream, hvcc: ByteArray) {
+        fos.write(PFX)
         val vtFixed = byteArrayOf(
-            0xD7.toByte(), 0x81.toByte(), 1,                   // TrackNumber = 1
-            0x73, 0xC5.toByte(), 0x81.toByte(), 1,             // TrackUID = 1
-            0x9C.toByte(), 0x81.toByte(), 0,                   // FlagLacing = 0
-            0x83.toByte(), 0x81.toByte(), 1,                   // TrackType = video
-            0x86.toByte(), 0x8F.toByte(),                      // CodecID = "V_MPEGH/ISO/HEVC" (15 bytes -> wait, 16 bytes = 0x90!)
+            0xD7.toByte(), 0x81.toByte(), 1,
+            0x73, 0xC5.toByte(), 0x81.toByte(), 1,
+            0x9C.toByte(), 0x81.toByte(), 0,
+            0x83.toByte(), 0x81.toByte(), 1,
+            0x86.toByte(), 0x90.toByte(),
             0x56, 0x5F, 0x4D, 0x50, 0x45, 0x47, 0x48, 0x2F,
             0x49, 0x53, 0x4F, 0x2F, 0x48, 0x45, 0x56, 0x43,
-            0xE0.toByte(), 0x88.toByte(),                      // Video (8 bytes)
+            0xE0.toByte(), 0x88.toByte(),
             0xB0.toByte(), 0x82.toByte(), (vidW ushr 8).toByte(), vidW.toByte(),
             0xB1.toByte(), 0x82.toByte(), (vidH ushr 8).toByte(), vidH.toByte()
         )
-        vtFixed[14] = 0x90.toByte()
-        val hvccHeaderLen = 2 + (if (hvcc.size >= 127) 2 else 1) + hvcc.size
-        val vtSize = vtFixed.size + hvccHeaderLen
+        val hvccHdrLen = 2 + (if (hvcc.size >= 127) 2 else 1) + hvcc.size
+        val vtSize = vtFixed.size + hvccHdrLen
         val vtBoxLen = 1 + (if (vtSize >= 127) 2 else 1) + vtSize
         val tracksSize = vtBoxLen + AT.size
 
-        // Tracks (0x1654AE6B)
-        os.write(0x16); os.write(0x54); os.write(0xAE); os.write(0x6B)
-        writeVint(os, tracksSize)
-        // Video TrackEntry (0xAE)
-        os.write(0xAE)
-        writeVint(os, vtSize)
-        os.write(vtFixed)
-        writeElem(os, 0x63A2, hvcc)
-        // Audio TrackEntry (static A_OPUS)
-        os.write(AT)
+        fos.write(0x16); fos.write(0x54); fos.write(0xAE); fos.write(0x6B)
+        writeVint(fos, tracksSize)
+        fos.write(0xAE)
+        writeVint(fos, vtSize)
+        fos.write(vtFixed)
+        writeElem(fos, 0x63A2, hvcc)
+        fos.write(AT)
     }
 
-    private fun block(os: FileOutputStream, tr: Int, data: ByteArray, size: Int, ms: Long, key: Boolean) {
+    private fun block(fos: FileOutputStream, c: FileChannel, tr: Int, data: ByteArray, size: Int, ms: Long, key: Boolean) {
         val ts = if (ms < 0L) 0L else ms
+        if (ts > maxMs) maxMs = ts
         val rel = ts - clMs
         if (clMs < 0L || (tr == 1 && key && rel > 0L) || rel > 30000L || rel < -30000L) {
+            if (clDataPos >= 0L) patchSize(c, clDataPos)
             clMs = ts
-            os.write(CL)
+            fos.write(CL)
+            clDataPos = c.position()
             var len = 1
             while (len < 8 && (ts ushr (8 * len)) != 0L) len++
-            os.write(0xE7)
-            os.write(0x80 or len)
-            for (k in len - 1 downTo 0) os.write((ts ushr (8 * k)).toInt())
+            fos.write(0xE7)
+            fos.write(0x80 or len)
+            for (k in len - 1 downTo 0) fos.write((ts ushr (8 * k)).toInt())
         }
-        os.write(0xA3)
-        writeVint(os, size + 4)
+        fos.write(0xA3)
+        writeVint(fos, size + 4)
         val r = (ts - clMs).toInt()
-        os.write(0x80 or tr)
-        os.write(r ushr 8)
-        os.write(r)
-        os.write(if (key) 0x80 else 0)
-        os.write(data, 0, size)
+        fos.write(0x80 or tr)
+        fos.write(r ushr 8)
+        fos.write(r)
+        fos.write(if (key) 0x80 else 0)
+        fos.write(data, 0, size)
     }
 
     override fun run() {
         val v = ve ?: return
         val a = ae ?: return
         val r = ar ?: return
-        val os = out ?: return
+        val fos = os ?: return
+        val c = ch ?: return
         val info = MediaCodec.BufferInfo()
         val pcm = ByteArray(buf)
         var io = ByteArray(buf)
@@ -345,7 +364,7 @@ class ScreenRecordService : Service(), Runnable {
                     csd.rewind()
                     val arr = ByteArray(csd.remaining())
                     csd.get(arr)
-                    writeHeader(os, toHvcc(arr))
+                    writeHeader(fos, toHvcc(arr))
                     started = true
                 }
             } else if (vo >= 0) {
@@ -357,13 +376,13 @@ class ScreenRecordService : Service(), Runnable {
                     b.get(io, 0, info.size)
                     if ((info.flags and 2) != 0) {
                         if (!started) {
-                            writeHeader(os, toHvcc(io.copyOf(info.size)))
+                            writeHeader(fos, toHvcc(io.copyOf(info.size)))
                             started = true
                         }
                     } else if (started) {
                         if (vBase < 0L) vBase = info.presentationTimeUs
                         val lp = toLenPrefixed(io, info.size)
-                        block(os, 1, lp, lp.size, (info.presentationTimeUs - vBase) / 1000L, (info.flags and 1) != 0)
+                        block(fos, c, 1, lp, lp.size, (info.presentationTimeUs - vBase) / 1000L, (info.flags and 1) != 0)
                     }
                 }
                 v.releaseOutputBuffer(vo, false)
@@ -378,7 +397,7 @@ class ScreenRecordService : Service(), Runnable {
                     b.limit(info.offset + info.size)
                     b.get(io, 0, info.size)
                     if (aBase < 0L) aBase = info.presentationTimeUs
-                    block(os, 2, io, info.size, (info.presentationTimeUs - aBase) / 1000L, true)
+                    block(fos, c, 2, io, info.size, (info.presentationTimeUs - aBase) / 1000L, true)
                 }
                 a.releaseOutputBuffer(ao, false)
             }
@@ -399,7 +418,7 @@ class ScreenRecordService : Service(), Runnable {
                         b.get(io, 0, info.size)
                         if (vBase < 0L) vBase = info.presentationTimeUs
                         val lp = toLenPrefixed(io, info.size)
-                        block(os, 1, lp, lp.size, (info.presentationTimeUs - vBase) / 1000L, (info.flags and 1) != 0)
+                        block(fos, c, 1, lp, lp.size, (info.presentationTimeUs - vBase) / 1000L, (info.flags and 1) != 0)
                     }
                     v.releaseOutputBuffer(vo, false)
                     if ((info.flags and 4) != 0) break
@@ -411,8 +430,21 @@ class ScreenRecordService : Service(), Runnable {
         v.release(); ve = null
         try { a.stop() } catch (_: Throwable) {}
         a.release(); ae = null
-        try { os.close() } catch (_: Throwable) {}
-        out = null
+        try {
+            if (started) {
+                if (clDataPos >= 0L) patchSize(c, clDataPos)
+                val end = c.position()
+                val bits = java.lang.Double.doubleToRawLongBits(maxMs.toDouble())
+                val db = ByteArray(8)
+                for (k in 0..7) db[7 - k] = (bits ushr (8 * k)).toByte()
+                c.position(75L)
+                c.write(ByteBuffer.wrap(db))
+                c.position(end)
+                patchSize(c, 52L)
+            }
+            fos.close()
+        } catch (_: Throwable) {}
+        os = null; ch = null
         mp?.unregisterCallback(cb); mp?.stop(); mp = null
         pfd?.close(); pfd = null
         val u = uri
@@ -445,8 +477,9 @@ class ScreenRecordService : Service(), Runnable {
             26, 69, -33, -93, -93, 66, -122, -127, 1, 66, -9, -127, 1, 66, -14, -127,
             4, 66, -13, -127, 8, 66, -126, -120, 109, 97, 116, 114, 111, 115, 107, 97,
             66, -121, -127, 4, 66, -123, -127, 2, 24, 83, -128, 103, 1, -1, -1, -1,
-            -1, -1, -1, -1, 21, 73, -87, 102, -113, 42, -41, -79, -125, 15, 66, 64,
-            77, -128, -127, 115, 87, 65, -127, 115
+            -1, -1, -1, -1, 21, 73, -87, 102, -102, 42, -41, -79, -125, 15, 66, 64,
+            77, -128, -127, 115, 87, 65, -127, 115, 68, -119, -120, 0, 0, 0, 0, 0,
+            0, 0, 0
         )
 
         private val AT = byteArrayOf(
