@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -22,6 +23,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.service.quicksettings.TileService
+import android.view.WindowManager
 
 class ScreenRecordService : Service(), Runnable {
 
@@ -69,26 +71,53 @@ class ScreenRecordService : Service(), Runnable {
         uri = u; pfd = p
         mx = MediaMuxer(fd, 0)
 
-        val v = MediaCodec.createEncoderByType("video/hevc")
-        val vf = MediaFormat.createVideoFormat("video/hevc", 1220, 2712)
+        val b = (getSystemService(WINDOW_SERVICE) as WindowManager).maximumWindowMetrics.bounds
+        val disp = (getSystemService(DISPLAY_SERVICE) as DisplayManager).getDisplay(0)
+        val hz = if (disp != null) disp.refreshRate.toDouble() else 60.0
+
+        val mime = "video/hevc"
+        val v = MediaCodec.createEncoderByType(mime)
+        val caps = v.codecInfo.getCapabilitiesForType(mime)
+        val vc = caps.videoCapabilities
+        val wa = vc.widthAlignment
+        val ha = vc.heightAlignment
+        var w = (b.width() / wa) * wa
+        var h = (b.height() / ha) * ha
+        var ok = vc.isSizeSupported(w, h)
+        if (!ok) {
+            val s = Math.min(vc.supportedWidths.upper.toDouble() / w, vc.supportedHeights.upper.toDouble() / h)
+            if (s < 1.0) {
+                w = ((w * s).toInt() / wa) * wa
+                h = ((h * s).toInt() / ha) * ha
+                ok = vc.isSizeSupported(w, h)
+            }
+        }
+        val fps0 = if (ok) vc.getSupportedFrameRatesFor(w, h).clamp(hz).toInt() else hz.toInt()
+        val fps = if (fps0 > 0) fps0 else 30
+        val raw = w.toLong() * h * fps / 64L
+        val vBit = vc.bitrateRange.clamp(if (raw > 2147483647L) 2147483647 else raw.toInt())
+
+        val vf = MediaFormat.createVideoFormat(mime, w, h)
         vf.setInteger("color-format", 2130708361)
-        vf.setInteger("bitrate", 12000000)
-        vf.setInteger("frame-rate", 60)
+        vf.setInteger("bitrate", vBit)
+        vf.setInteger("frame-rate", fps)
         vf.setInteger("i-frame-interval", 5)
-        vf.setInteger("bitrate-mode", 1)
+        if (caps.encoderCapabilities.isBitrateModeSupported(1)) vf.setInteger("bitrate-mode", 1)
         v.configure(vf, null, null, 1)
         val surf = v.createInputSurface()
         v.start()
         ve = v
 
-        vd = proj.createVirtualDisplay("s", 1220, 2712, resources.displayMetrics.densityDpi, 16, surf, null, null)
+        vd = proj.createVirtualDisplay("s", w, h, resources.displayMetrics.densityDpi, 16, surf, null, null)
 
         buf = AudioRecord.getMinBufferSize(48000, 12, 2)
-        val a = MediaCodec.createEncoderByType("audio/mp4a-latm")
-        val af = MediaFormat.createAudioFormat("audio/mp4a-latm", 48000, 2)
-        af.setInteger("bitrate", 32000)
+        val aac = "audio/mp4a-latm"
+        val a = MediaCodec.createEncoderByType(aac)
+        val aBit = a.codecInfo.getCapabilitiesForType(aac).audioCapabilities.bitrateRange.clamp(32000)
+        val af = MediaFormat.createAudioFormat(aac, 48000, 2)
+        af.setInteger("bitrate", aBit)
         af.setInteger("max-input-size", buf * 2)
-        af.setInteger("aac-profile", 29)
+        af.setInteger("aac-profile", 42)
         a.configure(af, null, null, 1)
         a.start()
         ae = a
