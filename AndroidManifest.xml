@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.screenrecorder" android:versionCode="1" android:versionName="1.2">
+ <uses-sdk android:minSdkVersion="30"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+ <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+ <application android:label="Screen Recorder" android:icon="@drawable/record" android:allowBackup="false">
+  <activity android:name=".Toggle" android:theme="@style/Invisible" android:excludeFromRecents="true" android:exported="true" android:taskAffinity="com.screenrecorder.toggle" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+  <service android:name=".Capture" android:foregroundServiceType="mediaProjection" android:exported="false"/>
+  <service android:name=".Quick" android:icon="@drawable/record" android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+   <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+  </service>
+ </application>
+</manifest>

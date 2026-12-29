@@ -1,6 +1,43 @@
-# Screen Recorder (`com.screenrecorder`) — Ultra-Minimal HEVC + HE-AAC v2 (PS)
+# Screen Recorder 1.2
 
-Versi ultra-ringkas menggunakan **`MediaMuxer` bawaan Android** (`.mp4`):
-- **Trigger**: buka app ke-1 -> mulai rekam; buka app ke-2 -> berhenti rekam; plus tombol **Control Center (Quick Settings Tile)**.
-- **Output**: `.mp4` (**H.265/HEVC** HW VBR `w * h * fps / 64`, keyframe 5 detik + **`audio/mp4a-latm` profil `AACObjectHE_PS` (29)**, 32 kbps 48 kHz stereo, fallback otomatis ke `AACObjectHE` (5) jika ditolak) di `Movies/ScreenRecorder`.
-- **APK**: hanya berisi `AndroidManifest.xml`, `classes.dex`, `resources.arsc`, dan icon XML (signed v2/v3 tanpa `META-INF`), dengan warning otomatis jika `classes.dex > 10 KB`.
+Proyek Java untuk Android 11 ke atas, paket `com.screenrecorder`. Build langsung dari source menggunakan Android SDK dan JDK 21. Tidak memerlukan Gradle atau APK lama.
+
+## Build otomatis di GitHub
+
+1. Ekstrak ZIP. Masukkan seluruh isinya ke root repository, termasuk folder tersembunyi `.github/workflows/`. Pastikan `AndroidManifest.xml` dan `build.sh` ada di root. Mengunggah ZIP saja tidak mengaktifkan workflow.
+2. Push ke GitHub. Setiap push menjalankan **Actions → Build Screen Recorder**. Untuk menjalankan manual pilih **Run workflow**.
+3. Buka run yang selesai, unduh **Artifacts → Screen-Recorder**, lalu ekstrak APK.
+
+## Tanda tangan
+
+Tanpa secret, setiap run membuat kunci uji sementara yang berbeda. Untuk update tanpa uninstall, gunakan keystore yang sama di setiap build. APK yang sudah terpasang juga harus memiliki tanda tangan yang sama.
+
+Di **Settings → Secrets and variables → Actions → New repository secret**, simpan nilai berikut.
+
+| Secret | Isi |
+| --- | --- |
+| KEYSTORE_BASE64 | Isi file keystore dalam Base64. Di Linux atau Termux jalankan `base64 -w 0 release.jks` secara lokal. |
+| STORE_PASSWORD | Password keystore |
+| KEY_ALIAS | Alias kunci |
+| KEY_PASSWORD | Password kunci. Kosongkan jika sama dengan STORE_PASSWORD. |
+
+Jangan commit keystore, Base64, atau password. APK hanya berisi sertifikat publik. Untuk update dari APK unggahan, gunakan kunci asli dengan sidik jari SHA-256 `a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc`. Gunakan repository dengan akses push terbatas bila memakai secret penandatanganan.
+
+## Build lokal
+
+Siapkan Linux, Python 3, JDK 21, dan ANDROID_HOME yang mengarah ke Android SDK.
+
+```bash
+sdkmanager "platforms;android-35" "build-tools;35.0.0"
+bash build.sh
+```
+
+Hasilnya ada di `dist/Screen-Recorder_1.2.apk`. Ubah versionName dan naikkan versionCode di AndroidManifest.xml untuk versi baru. Nama file mengikuti versionName.
+
+## Isi proyek
+
+- `src/Capture.java` merekam layar dan audio internal.
+- `src/Toggle.java` menangani izin dan tombol launcher.
+- `src/Quick.java` menangani tile Control Center.
+- `res/drawable/record.xml` adalah ikon hitam tunggal. `package_apk.py` memadatkan lokasinya menjadi `.xml` di dalam APK seperti berkas unggahan. Pertahankan nama file sumber ini.
+- Manifest mempertahankan minSdk 30 tanpa targetSdk eksplisit sesuai APK unggahan. Build menggunakan compile SDK 35.
