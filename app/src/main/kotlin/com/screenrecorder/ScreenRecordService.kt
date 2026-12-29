@@ -110,11 +110,11 @@ class ScreenRecordService : Service(), Runnable {
 
         vd = proj.createVirtualDisplay("s", w, h, resources.displayMetrics.densityDpi, 16, surf, null, null)
 
-        buf = AudioRecord.getMinBufferSize(48000, 12, 2)
+        buf = AudioRecord.getMinBufferSize(32000, 12, 2)
         val aac = "audio/mp4a-latm"
         val a = MediaCodec.createEncoderByType(aac)
-        val aBit = a.codecInfo.getCapabilitiesForType(aac).audioCapabilities.bitrateRange.clamp(32000)
-        val af = MediaFormat.createAudioFormat(aac, 48000, 2)
+        val aBit = a.codecInfo.getCapabilitiesForType(aac).audioCapabilities.bitrateRange.clamp(16000)
+        val af = MediaFormat.createAudioFormat(aac, 32000, 2)
         af.setInteger("bitrate", aBit)
         af.setInteger("max-input-size", buf * 2)
         af.setInteger("aac-profile", 29)
@@ -128,7 +128,7 @@ class ScreenRecordService : Service(), Runnable {
             .addMatchingUsage(0)
             .build()
         val r = AudioRecord.Builder()
-            .setAudioFormat(AudioFormat.Builder().setEncoding(2).setSampleRate(48000).setChannelMask(12).build())
+            .setAudioFormat(AudioFormat.Builder().setEncoding(2).setSampleRate(32000).setChannelMask(12).build())
             .setBufferSizeInBytes(buf * 2)
             .setAudioPlaybackCaptureConfig(cap)
             .build()
