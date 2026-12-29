@@ -40,4 +40,4 @@ Hasilnya ada di `dist/Screen-Recorder_1.2.apk`. Ubah versionName dan naikkan ver
 - `src/Toggle.java` menangani izin dan tombol launcher.
 - `src/Quick.java` menangani tile Control Center.
 - `res/drawable/record.xml` adalah ikon hitam tunggal. `package_apk.py` memadatkan lokasinya menjadi `.xml` di dalam APK seperti berkas unggahan. Pertahankan nama file sumber ini.
-- Manifest menggunakan minSdk 30 dan targetSdk 35. Aplikasi tidak meminta izin notifikasi. Izin audio internal dan persetujuan perekaman layar tetap diperlukan.
+- Manifest menggunakan minSdk 30 dan targetSdk 30. Compile SDK tetap 35. Pada Android 13 ke atas, channel notifikasi dibuat saat aplikasi dibuka agar Android dapat menampilkan dialog notifikasi. Android menentukan urutan dialog. Penolakan notifikasi tidak membatalkan izin audio. Izin audio internal dan persetujuan perekaman layar tetap diperlukan.

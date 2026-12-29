@@ -6,12 +6,25 @@ import android.media.projection.*;
 import android.Manifest;
 
 public class Toggle extends Activity {
+ private boolean ready;
  protected void onCreate(Bundle state){
   super.onCreate(state);
   getWindow().setDecorFitsSystemWindows(false);
   if(state!=null)return;
-  if(Capture.active){Capture.stop(this);finish();}
-  else if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=0)
+  if(Capture.active){Capture.stop(this);finish();return;}
+  NotificationManager nm=getSystemService(NotificationManager.class);
+  NotificationChannel channel=new NotificationChannel("recording_quiet","Recording",NotificationManager.IMPORTANCE_LOW);
+  channel.setSound(null,null);
+  channel.enableVibration(false);
+  channel.setShowBadge(false);
+  nm.createNotificationChannel(channel);
+  ready=true;
+ }
+ public void onWindowFocusChanged(boolean focused){
+  super.onWindowFocusChanged(focused);
+  if(!focused||!ready||isFinishing())return;
+  ready=false;
+  if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=0)
    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},1);
   else ask();
  }
