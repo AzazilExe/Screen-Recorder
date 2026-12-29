@@ -117,7 +117,7 @@ class ScreenRecordService : Service(), Runnable {
         val af = MediaFormat.createAudioFormat(aac, 48000, 2)
         af.setInteger("bitrate", aBit)
         af.setInteger("max-input-size", buf * 2)
-        af.setInteger("aac-profile", 42)
+        af.setInteger("aac-profile", 29)
         a.configure(af, null, null, 1)
         a.start()
         ae = a
